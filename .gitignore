@@ -1,0 +1,11 @@
+# Track only the Python application and task inputs in this workspace.
+/*
+!/.gitignore
+!/app/
+!/tasks/
+
+__pycache__/
+*.py[cod]
+/tasks/*/results/
+/tasks/*/.previous-results/
+/tasks/*/.import-*/
