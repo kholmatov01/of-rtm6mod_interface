@@ -1,12 +1,18 @@
-"""Подготовить копию сетки в Ubuntu и проверить её без запуска RTMFoam."""
+"""Подготовка, запуск и проверка копии расчётного случая в Ubuntu."""
 
 import filecmp
+import json
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+
+from materials import prepare_boundary, write_fluids, write_material
+from conditions import write_conditions
+from numerics import write_numerics
 
 
 def run_tool(case, *args):
@@ -40,7 +46,11 @@ def scale_points(path):
     path.write_text(data[:header.end()] + points)
 
 
-def prepare(source, units, output):
+SOLVER = Path.home() / "run/rtm-python/bin/RTMFoam"
+
+
+def prepare_case(case, source, units, materials=None, empty_patch=None, fluids=None,
+                 initial=None, boundaries=None, numerics=None):
     if units not in ("m", "mm"):
         raise ValueError('Укажите MESH_UNITS = "m" или "mm".')
     if source.is_dir():
@@ -54,16 +64,6 @@ def prepare(source, units, output):
     else:
         raise ValueError("Ожидается файл .msh или каталог polyMesh.")
 
-    case = Path(tempfile.mkdtemp(prefix="rtm-mesh-", dir="/tmp"))
-    try:
-        import_mesh(case, source, units, output)
-    except Exception:
-        print(f"Папка для диагностики в Ubuntu: {case}", file=sys.stderr)
-        raise
-    shutil.rmtree(case)
-
-
-def import_mesh(case, source, units, output):
     mesh = case / "constant/polyMesh"
     mesh.parent.mkdir()
     (case / "system").mkdir()
@@ -86,6 +86,9 @@ def import_mesh(case, source, units, output):
     if units == "mm":
         scale_points(mesh / "points")
 
+    has_fields = materials is not None or fluids is not None or initial is not None
+    if has_fields:
+        patches = prepare_boundary(mesh, empty_patch)
     report = run_tool(case, "checkMesh")
     for line in report.splitlines():
         if line.strip().startswith(("points:", "cells:", "Overall domain bounding box")):
@@ -98,22 +101,105 @@ def import_mesh(case, source, units, output):
     names = re.findall(r'(?m)^\s*([^\s{}]+)\s*\{\s*type\s+cellZone;', zones.read_text()) if zones.exists() else []
     print("Объёмные зоны:", ", ".join(names) or "нет")
     print("Проверка checkMesh пройдена. Координаты в метрах.")
-    # Возвращаем только сетку и журналы. Технические словари остаются в WSL.
-    shutil.copytree(mesh, output / "polyMesh", copy_function=shutil.copyfile)
+    if materials is not None:
+        write_material(case, materials, patches, report)
+    if fluids is not None:
+        write_fluids(case, patches, fluids)
+    if initial is not None:
+        write_conditions(case, patches, report, initial, boundaries)
+        print("Подготовлены U, p, p_rgh, alpha.resin и cure.")
+    if numerics is not None:
+        # Заменяем временные словари импорта только после проверки сетки.
+        write_numerics(case, numerics)
+        print("Подготовлены system, constant/g и constant/turbulenceProperties.")
+
+
+def run_solver(case, control):
+    """stdin соединён с run.py. Его закрытие означает отмену, даже если решатель молчит."""
+    if not SOLVER.is_file():
+        raise FileNotFoundError(f"Не найден решатель: {SOLVER}")
+    print(f"Запуск {SOLVER} -case {case}", flush=True)
+    with (case / "log.RTMFoam").open("wb") as log:
+        process = subprocess.Popen(
+            [SOLVER, "-case", case], cwd=case, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            while True:
+                ready, _, _ = select.select([control, process.stdout], [], [])
+                if control in ready:
+                    raise KeyboardInterrupt
+                chunk = process.stdout.read1(65536)
+                if not chunk:
+                    break
+                log.write(chunk)
+                log.flush()
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+            status = process.wait()
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            process.stdout.close()
+    if status:
+        raise RuntimeError(f"Код завершения RTMFoam: {status}. Журнал: {case / 'log.RTMFoam'}")
+
+
+def export_case(case, output, complete):
+    """Передаём поля всех моментов времени и проверяем каждый файл побайтно."""
+    output.mkdir()
+
+    def verified_copy(src, dst):
+        shutil.copyfile(src, dst)
+        if not filecmp.cmp(src, dst, shallow=False):
+            raise OSError(f"Ошибка копирования {src}.")
+        return dst
+
+    if (case / "0").is_dir():
+        for folder in case.iterdir():
+            if folder.is_dir() and (folder.name != "system" or complete):
+                shutil.copytree(folder, output / folder.name, copy_function=verified_copy)
+    else:
+        # Прежний формат для задачи, содержащей только сетку.
+        shutil.copytree(case / "constant/polyMesh", output / "polyMesh", copy_function=verified_copy)
     for log in case.glob("log.*"):
-        shutil.copyfile(log, output / log.name)
-    for original in mesh.rglob("*"):
-        copy = output / "polyMesh" / original.relative_to(mesh)
-        if original.is_file() and not filecmp.cmp(original, copy, shallow=False):
-            raise OSError(f"Ошибка копирования {original.name}.")
+        verified_copy(log, output / log.name)
+
+
+def process_task(source, units, output, mode):
+    options = json.loads((output.parent / "options.json").read_text(encoding="utf-8"))
+    case = Path(tempfile.mkdtemp(prefix="rtm-case-", dir="/tmp"))
+    print(f"Рабочая папка Ubuntu: {case}", flush=True)
+    control = sys.stdin.buffer
+    try:
+        prepare_case(case, source, units, **options)
+        if mode == "solve":
+            run_solver(case, control)
+        print("Перенос и проверка файлов в Windows...", flush=True)
+        export_case(case, output, "numerics" in options)
+        # Windows подтверждает замену results. При обрыве связи сохраняем исходный случай.
+        (output.parent / "ready").touch()
+        if control.readline().strip() != b"saved":
+            raise KeyboardInterrupt
+    except (Exception, KeyboardInterrupt):
+        print(f"Рабочая папка сохранена в Ubuntu: {case}", file=sys.stderr)
+        raise
+    shutil.rmtree(case)
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 5 or sys.argv[4] not in ("prepare", "solve"):
         raise SystemExit("Для выбора и подготовки задачи запустите app/run.py.")
     try:
-        prepare(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
-    except (OSError, ValueError) as error:
-        raise SystemExit(f"Ошибка загрузки сетки: {error}")
+        process_task(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4])
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise SystemExit(f"Ошибка выполнения задачи: {error}")
