@@ -93,8 +93,8 @@ def validate_zone(zone, data):
             raise ValueError(f"{zone}: {key} должен быть конечным числом.")
         if key.startswith("K") and (value <= 0 or not math.isfinite(1.0 / value)):
             raise ValueError(f"{zone}: нужна положительная {key} в м² с конечным 1/{key}.")
-    if not 0 < 1 - data["porosity"] < 1:
-        raise ValueError(f"{zone}: пористость должна быть между 0 и 1.")
+    if not 0 <= 1 - data["porosity"] < 1:
+        raise ValueError(f"{zone}: требуется 0 < пористость ≤ 1.")
 
 
 def material_axes(angle):

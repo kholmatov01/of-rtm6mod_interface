@@ -70,6 +70,15 @@ class ZoneTests(unittest.TestCase):
         del self.materials["b"]
         self.assertEqual(self.generate(a=range(4)), "uniform 0.6")
 
+    def test_channel_without_fibers(self):
+        self.materials["a"]["porosity"] = 1.0
+        self.assertEqual(self.generate(a=[0, 1], b=[2, 3]),
+                         "nonuniform List<scalar>\n4\n(\n0\n0\n0.4\n0.4\n)")
+        for value in (0, -0.01, 1.001, True):
+            self.materials["a"]["porosity"] = value
+            with self.assertRaises(ValueError):
+                validate_material(self.materials)
+
     def test_bad_zones(self):
         for zones in (dict(a=[0, 1], b=[1, 2, 3]), dict(a=[0], b=[2, 3]),
                       dict(a=[0, 1, 2, 3]), dict(a=[0, 1], b=[2, 4]),
