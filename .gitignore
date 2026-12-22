@@ -9,3 +9,5 @@ __pycache__/
 /tasks/*/results/
 /tasks/*/.previous-results/
 /tasks/*/.import-*/
+/tasks/lcm_darcy/convert.py
+/tasks/lcm_darcy/README.md

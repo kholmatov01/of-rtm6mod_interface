@@ -13,7 +13,7 @@ from conditions import condition_options
 from numerics import validate_numerics
 
 # Имя папки в tasks. Оба режима заменяют results после успешного переноса.
-TASK = "channel_small"
+TASK = "edge_sandberg"
 MODE = "solve"  # prepare — только подготовка, solve — подготовка и расчёт
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 

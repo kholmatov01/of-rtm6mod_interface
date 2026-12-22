@@ -17,7 +17,7 @@ except ImportError as error:
     raise SystemExit("Для просмотра установите зависимости: python -m pip install numpy matplotlib") from error
 
 
-TASK = "channel"
+TASK = "lcm_brinkman_predictor"
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 SPEEDS = (0.25, 0.5, 1, 2, 5)
 FRAME_MS = 500  # 1× — два сохранённых состояния в секунду
