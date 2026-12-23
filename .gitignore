@@ -1,6 +1,7 @@
 # Track only the Python application and task inputs in this workspace.
 /*
 !/.gitignore
+!/README.md
 !/app/
 !/tasks/
 
